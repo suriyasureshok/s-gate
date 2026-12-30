@@ -18,6 +18,7 @@ from app.config import (
     CIRCUIT_OPEN_TTL_SECONDS,
     DATABASE_URL,
     FAIL_COUNT_KEY,
+    MAX_RETRIES,
     PARTNER_BANK_URL,
     PARTNER_TIMEOUT_SECONDS,
 )
@@ -30,6 +31,7 @@ S3_BUCKET_NAME = os.getenv("S3_BUCKET_NAME", "").strip()
 
 
 async def _process_batch(records: list[dict[str, Any]]) -> dict[str, Any]:
+    """Process an SQS Lambda batch with partial failure reporting and S3 audit archival."""
     if not records:
         return {"batchItemFailures": []}
 
@@ -39,25 +41,12 @@ async def _process_batch(records: list[dict[str, Any]]) -> dict[str, Any]:
     batch_item_failures: list[dict[str, str]] = []
 
     try:
-        circuit_state = await cache.get(CIRCUIT_KEY)
-        if circuit_state == "OPEN":
-            logger.warning(
-                format_json_log(
-                    service="lambda_worker",
-                    level="WARNING",
-                    event="CIRCUIT_OPEN_RETRYING_BATCH",
-                    batch_size=len(records),
-                )
-            )
-            return {
-                "batchItemFailures": [
-                    {"itemIdentifier": rec["messageId"]} for rec in records
-                ]
-            }
-
         async with httpx.AsyncClient(timeout=PARTNER_TIMEOUT_SECONDS) as client:
             for rec in records:
                 message_id = rec["messageId"]
+                receive_count = int(
+                    rec.get("attributes", {}).get("ApproximateReceiveCount", 1)
+                )
                 raw_body = rec.get("body", "{}")
                 payload = (
                     json.loads(raw_body)
@@ -67,6 +56,13 @@ async def _process_batch(records: list[dict[str, Any]]) -> dict[str, Any]:
                 trace_id = payload.get("trace_id")
                 event_id = payload.get("event_id")
                 start = time.perf_counter()
+
+                circuit_state = await cache.get(CIRCUIT_KEY)
+                if circuit_state == "OPEN":
+                    err_msg = "Circuit breaker OPEN (partner bank degraded)"
+                    await _sync_failure_to_neon(repo, event_id, receive_count, err_msg)
+                    batch_item_failures.append({"itemIdentifier": message_id})
+                    continue
 
                 try:
                     resp = await client.post(PARTNER_BANK_URL, json=payload)
@@ -95,21 +91,29 @@ async def _process_batch(records: list[dict[str, Any]]) -> dict[str, Any]:
                             )
                         )
                     else:
+                        err_msg = f"HTTP {resp.status_code}: {resp.text[:250]}"
                         await _record_failure(
+                            repo,
                             cache,
+                            event_id,
+                            receive_count,
                             message_id,
                             trace_id,
-                            f"HTTP {resp.status_code}",
+                            err_msg,
                             duration_ms,
                         )
                         batch_item_failures.append({"itemIdentifier": message_id})
                 except (httpx.TimeoutException, httpx.RequestError) as exc:
                     duration_ms = round((time.perf_counter() - start) * 1000.0, 2)
+                    err_msg = f"{type(exc).__name__}: {exc}"
                     await _record_failure(
+                        repo,
                         cache,
+                        event_id,
+                        receive_count,
                         message_id,
                         trace_id,
-                        f"{type(exc).__name__}: {exc}",
+                        err_msg,
                         duration_ms,
                     )
                     batch_item_failures.append({"itemIdentifier": message_id})
@@ -120,8 +124,28 @@ async def _process_batch(records: list[dict[str, Any]]) -> dict[str, Any]:
     return {"batchItemFailures": batch_item_failures}
 
 
+async def _sync_failure_to_neon(
+    repo: NeonLedgerRepo,
+    event_id: str | None,
+    receive_count: int,
+    error_message: str,
+) -> None:
+    """Keep Neon outbox_events synchronized with SQS RedrivePolicy (maxReceiveCount=3)."""
+    if not event_id:
+        return
+    if receive_count >= MAX_RETRIES:
+        await repo.mark_event_dead_letter(event_id, error_message)
+    else:
+        await repo.schedule_event_retry(
+            event_id, float(2**receive_count), error_message
+        )
+
+
 async def _record_failure(
+    repo: NeonLedgerRepo,
     cache: Any,
+    event_id: str | None,
+    receive_count: int,
     message_id: str,
     trace_id: str | None,
     error: str,
@@ -140,6 +164,7 @@ async def _record_failure(
                 ttl_seconds=CIRCUIT_OPEN_TTL_SECONDS,
             )
         )
+    await _sync_failure_to_neon(repo, event_id, receive_count, error)
     logger.warning(
         format_json_log(
             service="lambda_worker",
@@ -147,6 +172,7 @@ async def _record_failure(
             event="SQS_ITEM_FAILED",
             trace_id=trace_id,
             message_id=message_id,
+            receive_count=receive_count,
             duration_ms=duration_ms,
             error=error,
         )
