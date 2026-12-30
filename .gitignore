@@ -1,0 +1,32 @@
+# Secrets & local environment
+.env
+.env.local
+.env.*.local
+*.pem
+*.key
+
+# Build & Lambda packaging artifacts
+build_pkg/
+*.zip
+dist/
+build/
+*.egg-info/
+
+# Python caches & virtual environments
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+
+# Node dependencies (Neon/Upstash helper configs)
+node_modules/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

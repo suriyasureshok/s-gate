@@ -1,0 +1,272 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>S-Gate — Operations &amp; AI Incident Console</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen font-sans">
+  <div class="max-w-7xl mx-auto px-6 py-8 space-y-8">
+    <!-- Header -->
+    <header class="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800 pb-5">
+      <div>
+        <h1 class="text-2xl font-bold tracking-tight text-white">S-Gate Operations Console</h1>
+        <p class="text-sm text-slate-400">Real-time settlement ledger, circuit breaker state &amp; PII-masked AI incident commander</p>
+      </div>
+      <div class="flex items-center gap-3 text-xs">
+        <span id="mock-bank-pill" class="px-3 py-1.5 rounded-full bg-slate-800 border border-slate-700 text-slate-300">
+          IOB Bank: loading...
+        </span>
+        <span id="last-updated" class="text-slate-500">Syncing...</span>
+      </div>
+    </header>
+
+    <!-- Top KPI Cards -->
+    <section class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      <div class="rounded-xl bg-slate-900 border border-slate-800 p-5">
+        <p class="text-xs uppercase tracking-wider text-slate-400">Account Balances (₹)</p>
+        <div class="mt-3 space-y-1 text-sm">
+          <div class="flex justify-between">
+            <span class="text-slate-400">Merchant (01)</span>
+            <span id="bal-merchant" class="font-mono font-semibold text-white">₹0.00</span>
+          </div>
+          <div class="flex justify-between">
+            <span class="text-slate-400">Vendor (99)</span>
+            <span id="bal-vendor" class="font-mono font-semibold text-white">₹0.00</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="rounded-xl bg-slate-900 border border-slate-800 p-5 flex flex-col justify-between">
+        <p class="text-xs uppercase tracking-wider text-slate-400">Circuit Breaker</p>
+        <div class="mt-3 flex items-center gap-3">
+          <span id="circuit-badge" class="inline-flex items-center px-3 py-1 rounded-full text-sm font-semibold bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">
+            CLOSED
+          </span>
+          <span id="circuit-fails" class="text-xs text-slate-400 font-mono">0 fails</span>
+        </div>
+      </div>
+
+      <div class="rounded-xl bg-slate-900 border border-slate-800 p-5 flex flex-col justify-between">
+        <p class="text-xs uppercase tracking-wider text-slate-400">Settled Outbox</p>
+        <p id="count-settled" class="mt-3 text-3xl font-bold font-mono text-emerald-400">0</p>
+        <p id="count-tx-meta" class="text-xs text-slate-500 mt-1">TX Accepted: 0 · Reversed: 0</p>
+      </div>
+
+      <div class="rounded-xl bg-slate-900 border border-slate-800 p-5 flex flex-col justify-between">
+        <p class="text-xs uppercase tracking-wider text-slate-400">Dead Letter Queue</p>
+        <p id="count-dlq" class="mt-3 text-3xl font-bold font-mono text-rose-400">0</p>
+        <p id="count-outbox-meta" class="text-xs text-slate-500 mt-1">Pending: 0 · In-Progress: 0 · Refunded: 0</p>
+      </div>
+    </section>
+
+    <!-- Live Demo Controls -->
+    <section class="rounded-xl bg-slate-900 border border-slate-800 p-5">
+      <div class="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h2 class="text-sm font-semibold text-white uppercase tracking-wider">Live Demo Controls</h2>
+          <p class="text-xs text-slate-400 mt-0.5">Inject downstream partner failures, fire settlements, or invoke AI triage</p>
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+          <button onclick="setBankMode('healthy')" class="px-3.5 py-2 rounded-lg text-xs font-medium bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/40 transition">
+            IOB Healthy (200)
+          </button>
+          <button onclick="setBankMode('500')" class="px-3.5 py-2 rounded-lg text-xs font-medium bg-rose-600/20 hover:bg-rose-600/30 text-rose-300 border border-rose-500/40 transition">
+            IOB Outage (500)
+          </button>
+          <button onclick="setBankMode('timeout')" class="px-3.5 py-2 rounded-lg text-xs font-medium bg-amber-600/20 hover:bg-amber-600/30 text-amber-300 border border-amber-500/40 transition">
+            IOB Timeout (4s)
+          </button>
+          <button onclick="sendTestSettlement()" class="px-3.5 py-2 rounded-lg text-xs font-medium bg-sky-600 hover:bg-sky-500 text-white transition">
+            Fire ₹500 Paytm Settlement
+          </button>
+          <button onclick="runAiTriage()" class="px-4 py-2 rounded-lg text-xs font-semibold bg-violet-600 hover:bg-violet-500 text-white shadow-lg shadow-violet-900/40 transition">
+            Run AI Incident Triage
+          </button>
+        </div>
+      </div>
+      <div id="action-toast" class="mt-3 text-xs font-mono text-slate-400 hidden"></div>
+    </section>
+
+    <!-- DLQ Incident Cards -->
+    <section class="space-y-4">
+      <div class="flex items-center justify-between">
+        <h2 class="text-lg font-semibold text-white">DLQ Incident Cards</h2>
+        <span id="dlq-subtitle" class="text-xs text-slate-400">Auto-refreshing every 2s</span>
+      </div>
+      <div id="dlq-container" class="grid grid-cols-1 lg:grid-cols-2 gap-4"></div>
+    </section>
+  </div>
+
+  <script>
+    function showToast(msg, isError = false) {
+      const el = document.getElementById("action-toast");
+      el.textContent = msg;
+      el.className = `mt-3 text-xs font-mono ${isError ? "text-rose-400" : "text-emerald-400"}`;
+      el.classList.remove("hidden");
+    }
+
+    async function setBankMode(mode) {
+      try {
+        const res = await fetch(`/mock-partner-bank/mode?mode=${mode}`, { method: "POST" });
+        const data = await res.json();
+        showToast(`Mock IOB bank switched to: ${data.mock_bank_mode}`);
+        await refreshDashboard();
+      } catch (err) {
+        showToast(`Failed to switch mode: ${err}`, true);
+      }
+    }
+
+    async function sendTestSettlement() {
+      const key = `dash_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      try {
+        const res = await fetch("/v1/settle", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "Idempotency-Key": key },
+          body: JSON.stringify({
+            from_account: "ACC_MERCHANT_01",
+            to_account: "ACC_VENDOR_99",
+            amount: "500.00"
+          })
+        });
+        const data = await res.json();
+        showToast(`Settlement ${res.ok ? "ACCEPTED" : "ERROR"}: ${data.trace_id || JSON.stringify(data)}`, !res.ok);
+        await refreshDashboard();
+      } catch (err) {
+        showToast(`Settlement failed: ${err}`, true);
+      }
+    }
+
+    async function runAiTriage() {
+      showToast("Running PII-masked AI Incident Triage...");
+      try {
+        const res = await fetch("/v1/ops/triage-dlq", { method: "POST" });
+        const data = await res.json();
+        showToast(`Triaged ${data.triaged_count} DLQ event(s) in ${data.mode} mode.`);
+        await refreshDashboard();
+      } catch (err) {
+        showToast(`AI triage failed: ${err}`, true);
+      }
+    }
+
+    async function dlqAction(eventId, action) {
+      try {
+        const res = await fetch(`/v1/ops/dlq/${eventId}/${action}`, { method: "POST" });
+        const data = await res.json();
+        if (!res.ok) {
+          showToast(`Action ${action} failed: ${data.detail || JSON.stringify(data)}`, true);
+          return;
+        }
+        showToast(`Event ${eventId.slice(0, 8)} → ${action.toUpperCase()} (${data.outbox_status})`);
+        await refreshDashboard();
+      } catch (err) {
+        showToast(`Action failed: ${err}`, true);
+      }
+    }
+
+    function escapeHtml(text) {
+      return String(text ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+
+    function renderDlqCards(events) {
+      const container = document.getElementById("dlq-container");
+      if (!events || events.length === 0) {
+        container.innerHTML = `
+          <div class="col-span-full rounded-xl bg-slate-900/50 border border-dashed border-slate-800 p-8 text-center text-sm text-slate-400">
+            No events currently in DEAD_LETTER. Toggle IOB Outage (500) and fire settlements to populate incidents.
+          </div>`;
+        return;
+      }
+
+      container.innerHTML = events.map(ev => {
+        const triage = ev.ai_triage_summary;
+        const safe = triage ? Boolean(triage.is_safe_to_replay) : null;
+        const replayCls = safe === true
+          ? "bg-emerald-600 hover:bg-emerald-500 text-white ring-2 ring-emerald-400/50"
+          : "bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700";
+        const refundCls = safe === false
+          ? "bg-rose-600 hover:bg-rose-500 text-white ring-2 ring-rose-400/50"
+          : "bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700";
+
+        const triageHtml = triage ? `
+          <div class="rounded-lg bg-slate-950/70 border border-violet-500/30 p-3 space-y-2 text-xs">
+            <div class="flex items-center justify-between">
+              <span class="font-semibold text-violet-300">${escapeHtml(triage.failure_category)}</span>
+              <span class="px-2 py-0.5 rounded-full ${safe ? "bg-emerald-500/20 text-emerald-300" : "bg-rose-500/20 text-rose-300"}">
+                ${safe ? "Safe to Replay" : "Compensating Refund"}
+              </span>
+            </div>
+            <p class="text-slate-200 leading-relaxed">${escapeHtml(triage.root_cause_summary)}</p>
+            <p class="text-slate-400 italic border-t border-slate-800 pt-2">${escapeHtml(triage.compliance_audit_note)}</p>
+          </div>` : `
+          <div class="rounded-lg bg-slate-950/50 border border-slate-800 p-3 text-xs text-slate-400">
+            Untriaged — click <span class="text-violet-400 font-semibold">Run AI Incident Triage</span> to generate root-cause &amp; audit summary.
+          </div>`;
+
+        return `
+          <article class="rounded-xl bg-slate-900 border border-slate-800 p-5 space-y-3">
+            <div class="flex items-center justify-between gap-2">
+              <span class="font-mono text-xs text-slate-300">${escapeHtml(ev.trace_id)}</span>
+              <span class="text-[11px] font-mono px-2 py-0.5 rounded bg-rose-500/15 text-rose-300 border border-rose-500/30">
+                DEAD_LETTER · retries=${ev.retry_count}
+              </span>
+            </div>
+            <div class="text-xs font-mono text-rose-300 bg-rose-950/30 border border-rose-900/50 rounded-lg px-3 py-2 break-all">
+              ${escapeHtml(ev.last_error || "Unknown error")}
+            </div>
+            <pre class="text-[11px] font-mono text-slate-300 bg-slate-950 rounded-lg p-3 overflow-x-auto border border-slate-800">${escapeHtml(JSON.stringify(ev.masked_payload, null, 2))}</pre>
+            ${triageHtml}
+            <div class="flex items-center gap-2 pt-1">
+              <button onclick="dlqAction('${ev.event_id}', 'replay')" class="flex-1 py-2 rounded-lg text-xs font-semibold transition ${replayCls}">
+                Replay
+              </button>
+              <button onclick="dlqAction('${ev.event_id}', 'refund')" class="flex-1 py-2 rounded-lg text-xs font-semibold transition ${refundCls}">
+                Compensating Refund
+              </button>
+            </div>
+          </article>`;
+      }).join("");
+    }
+
+    async function refreshDashboard() {
+      try {
+        const res = await fetch("/v1/ops/dashboard-data");
+        if (!res.ok) return;
+        const d = await res.json();
+
+        document.getElementById("bal-merchant").textContent = `₹${d.account_balances.ACC_MERCHANT_01}`;
+        document.getElementById("bal-vendor").textContent = `₹${d.account_balances.ACC_VENDOR_99}`;
+
+        const badge = document.getElementById("circuit-badge");
+        const isOpen = d.circuit_breaker.status === "OPEN";
+        badge.textContent = d.circuit_breaker.status;
+        badge.className = isOpen
+          ? "inline-flex items-center px-3 py-1 rounded-full text-sm font-semibold bg-rose-500/20 text-rose-400 border border-rose-500/40"
+          : "inline-flex items-center px-3 py-1 rounded-full text-sm font-semibold bg-emerald-500/20 text-emerald-400 border border-emerald-500/30";
+        document.getElementById("circuit-fails").textContent = `${d.circuit_breaker.fail_count} fails`;
+
+        document.getElementById("mock-bank-pill").textContent = `IOB Bank: ${d.mock_bank_mode}`;
+        document.getElementById("count-settled").textContent = d.outbox_counts.SETTLED ?? 0;
+        document.getElementById("count-dlq").textContent = d.outbox_counts.DEAD_LETTER ?? 0;
+        document.getElementById("count-tx-meta").textContent =
+          `TX Accepted: ${d.transaction_counts.ACCEPTED ?? 0} · Reversed: ${d.transaction_counts.REVERSED ?? 0}`;
+        document.getElementById("count-outbox-meta").textContent =
+          `Pending: ${d.outbox_counts.PENDING ?? 0} · In-Progress: ${d.outbox_counts.IN_PROGRESS ?? 0} · Refunded: ${d.outbox_counts.REFUNDED ?? 0}`;
+
+        renderDlqCards(d.dead_letter_events);
+        document.getElementById("last-updated").textContent = `Updated ${new Date().toLocaleTimeString()}`;
+      } catch (err) {
+        document.getElementById("last-updated").textContent = "Disconnected";
+      }
+    }
+
+    refreshDashboard();
+    setInterval(refreshDashboard, 2000);
+  </script>
+</body>
+</html>
